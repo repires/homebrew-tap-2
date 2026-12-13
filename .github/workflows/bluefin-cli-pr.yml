@@ -1,0 +1,70 @@
+name: Bluefin CLI release PR
+
+# bluefin-cli's GoReleaser job pushes formula updates to a per-release branch
+# (bluefin-cli-<version>) with the tap deploy key instead of pushing straight
+# to main (tuna-os/homebrew-tap#92). This workflow opens a pull request for
+# that branch using GITHUB_TOKEN and dispatches the tap checks on it, because
+# pull requests opened by GITHUB_TOKEN do not trigger pull_request workflows.
+
+on:
+  push:
+    branches:
+      - 'bluefin-cli-*'
+
+permissions: {}
+
+concurrency:
+  group: bluefin-cli-pr-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  open-pr-and-dispatch:
+    name: Open PR and dispatch checks
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Open pull request if missing and dispatch checks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+
+          existing_pr="$(gh api --method GET "repos/${REPO}/pulls" \
+            -f "state=open" \
+            -f "head=${REPO_OWNER}:${BRANCH}" \
+            -f "base=main" \
+            --jq '.[0].html_url // empty')"
+
+          if [ -n "$existing_pr" ]; then
+            echo "Pull request already open: ${existing_pr}"
+          else
+            subject="${COMMIT_MSG%%$'\n'*}"
+            subject="${subject%$'\r'}"
+            title="${subject:-"chore(formula): update bluefin-cli (${BRANCH})"}"
+            body="$(printf 'Automated pull request for bluefin-cli formula update from branch %s (%s).\n\nTap checks (ci.yml and actions-security.yml) were dispatched via workflow_dispatch because pull requests opened with GITHUB_TOKEN do not trigger pull_request workflows.\n' "$BRANCH" "$HEAD_SHA")"
+
+            pr_url="$(jq -n \
+              --arg title "$title" \
+              --arg head "$BRANCH" \
+              --arg base "main" \
+              --arg body "$body" \
+              '{title: $title, head: $head, base: $base, body: $body}' \
+              | gh api --method POST "repos/${REPO}/pulls" --input - --jq '.html_url')"
+            echo "Opened pull request: ${pr_url}"
+          fi
+
+          for workflow in ci.yml actions-security.yml; do
+            jq -n --arg ref "$BRANCH" '{ref: $ref}' \
+              | gh api --method POST "repos/${REPO}/actions/workflows/${workflow}/dispatches" --input -
+            echo "Dispatched ${workflow} on ${BRANCH}"
+          done
