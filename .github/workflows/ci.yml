@@ -8,6 +8,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "e2e/**"
       - "Formula/**"
       - "Casks/**"
       - "scripts/**"
@@ -50,7 +51,7 @@ jobs:
           all() { echo tap=true >> "$GITHUB_OUTPUT"; exit 0; }
           [[ "$EVENT" == pull_request && -n "$BASE" && -n "$HEAD" ]] || all
           git diff --no-renames --name-only "$BASE...$HEAD" > changed-paths 2>/dev/null || all
-          if grep -qE '^(Formula/|Casks/|scripts/|\.github/workflows/ci\.yml$)' changed-paths; then
+          if grep -qE '^(Formula/|Casks/|scripts/|e2e/|\.github/workflows/ci\.yml$)' changed-paths; then
             echo tap=true >> "$GITHUB_OUTPUT"
           else
             echo tap=false >> "$GITHUB_OUTPUT"
@@ -130,3 +131,15 @@ jobs:
             echo "tavern exited with $code instead of running until timeout" >&2
             exit 1
           fi
+
+  e2e:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.tap == 'true') }}
+    name: End-to-end tap smoke
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run tap E2E smoke
+        run: bash e2e/tap-e2e.sh
